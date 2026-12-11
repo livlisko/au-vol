@@ -16,7 +16,7 @@ class Range {
     this.sheet.formulas[this.row - 1] ||= []; this.sheet.formulas[this.row - 1][this.col - 1] = '';
     this.sheet.book.onWrite?.(this, value); return this;
   }
-  setValues(values) { for (let y = 0; y < this.height; y++) for (let x = 0; x < this.width; x++) new Range(this.sheet, this.row + y, this.col + x).setValue(values[y][x]); return this; }
+  setValues(values) { this.sheet.book.valueBatches.push({ sheet: this.sheet.id, row: this.row, col: this.col, height: this.height, width: this.width }); for (let y = 0; y < this.height; y++) for (let x = 0; x < this.width; x++) new Range(this.sheet, this.row + y, this.col + x).setValue(values[y][x]); return this; }
   setFormula(value) { this.setValue(value); this.sheet.formulas[this.row - 1][this.col - 1] = value; return this; }
   setNumberFormat(format) { this.sheet.formats.set(`${this.row}:${this.col}`, format); return this; }
   clearContent() { return this.setValue(''); }
@@ -30,6 +30,10 @@ let nextId = 800;
 class Sheet {
   constructor(book, id, name, data) { Object.assign(this, { book, id, name, data: structuredClone(data), formulas: [], maxColumns: 26, formats: new Map(), hidden: false }); }
   getRange(...args) { return new Range(this, ...args); }
+  getRangeList(addresses) {
+    this.book.formatBatches.push({ sheet: this.id, addresses: addresses.slice() });
+    return { setNumberFormat: format => { for (const address of addresses) { const match = /^([A-Z]+)([0-9]+)$/.exec(address); let col = 0; for (const char of match[1]) col = col * 26 + char.charCodeAt(0) - 64; this.getRange(Number(match[2]), col).setNumberFormat(format); } } };
+  }
   getLastRow() { for (let i = this.data.length - 1; i >= 0; i--) if (this.data[i]?.some(value => value !== '' && value != null)) return i + 1; return 0; }
   getLastColumn() { return Math.max(0, ...this.data.map(row => { for (let i = row.length - 1; i >= 0; i--) if (row[i] !== '' && row[i] != null) return i + 1; return 0; })); }
   getMaxColumns() { return this.maxColumns; }
@@ -46,7 +50,7 @@ class Sheet {
 function fixture({ migrated = true } = {}) {
   const props = new Map(), cache = new Map(), logs = [], requests = [], locks = [], triggers = [];
   const headers = ['Word', 'Translation', 'Example', 'Category', 'Literal', 'Register', 'Show', 'Added', 'Lookups', 'Study', 'Last studied', 'Heard as', 'Status', 'ID', 'Updated'];
-  const book = { id: '1Uwq66DBWfeerlmUnZ9WYnPnYgzZvwJRv49L93DChtog', sheets: [], writes: [], timezone: 'America/New_York',
+  const book = { id: '1Uwq66DBWfeerlmUnZ9WYnPnYgzZvwJRv49L93DChtog', sheets: [], writes: [], valueBatches: [], formatBatches: [], opens: 0, timezone: 'America/New_York',
     getId() { return this.id; }, getSheetById(id) { return this.sheets.find(s => s.id === id); }, getSheetByName(name) { return this.sheets.find(s => s.name === name); }, getSheets() { return this.sheets.slice(); },
     insertSheet(name) { const sheet = new Sheet(this, nextId++, name, []); this.sheets.push(sheet); return sheet; }, deleteSheet(sheet) { this.sheets = this.sheets.filter(s => s !== sheet); },
     getSpreadsheetTimeZone() { return this.timezone; }, setSpreadsheetTimeZone(zone) { this.timezone = zone; }
@@ -59,7 +63,7 @@ function fixture({ migrated = true } = {}) {
   const state = { responseCode: 200, responseCodes: [], body: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ word: 'le machin', translation: 'thing', literal: '', register: 'familier', category: 'Everyday life', example: 'Passe-moi ce machin.', confidence: 'high', alternatives: [] }) }] }] } };
   const context = vm.createContext({ Date, JSON, Array, Object, Set, String, Number, Error, Math, isFinite,
     console: { log: value => logs.push(value) },
-    SpreadsheetApp: { openById: id => { assert.equal(id, book.id); return book; }, flush() {} },
+    SpreadsheetApp: { openById: id => { assert.equal(id, book.id); book.opens += 1; return book; }, flush() {} },
     PropertiesService: { getScriptProperties: () => properties }, CacheService: { getScriptCache: () => cacheService },
     LockService: { getScriptLock: () => ({ tryLock: wait => { assert.equal(wait, 20000); locks.push(true); return true; }, releaseLock: () => locks.pop() }) },
     Utilities: { getUuid: randomUUID, DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' }, computeDigest: (_type, str) => createHash('sha256').update(str).digest(), base64EncodeWebSafe: value => Buffer.from(value).toString('base64url'), newBlob: value => ({ getBytes: () => Buffer.from(value) }), sleep: () => {}, formatDate: () => '2026-12-10' },
@@ -190,4 +194,86 @@ test('UTF-8 journal chunking round-trips mixed Unicode within byte limits withou
   assert.equal(f.sheet.data[1][2], example);
   assert.equal(f.context.auVolReceiptGet_('unicode-round-trip').target, id);
   assert.equal(f.props.has('J:head'), false);
+});
+
+test('owner diagnostic reports whitelisted API failure metadata and never raw error, credentials or vocabulary', () => {
+  const f = fixture(), secret = 'sensitive-diagnostic-sentinel';
+  f.props.set('OPENAI_API_KEY', secret); f.props.set('OPENAI_MODEL', 'gpt-6-luna');
+  f.state.responseCode = 400;
+  f.state.body = { error: { code: 'unsupported_parameter', type: 'invalid_request_error', param: 'temperature', message: secret, headers: { Authorization: secret }, request: secret } };
+  const result = f.context.checkAuVolTranslation();
+  assert.equal(result.ok, false); assert.equal(result.model, 'gpt-6-luna'); assert.equal(result.outcome, 'http_error');
+  assert.equal(result.attempts[0].httpStatus, 400); assert.equal(result.attempts[0].code, 'unsupported_parameter');
+  assert.equal(result.attempts[0].type, 'invalid_request_error'); assert.equal(result.attempts[0].param, 'temperature');
+  assert.equal(f.logs.length, 1); assert.equal(JSON.stringify(result).includes(secret), false); assert.equal(f.logs.join('').includes(secret), false);
+  assert.equal(f.book.writes.length, 0); assert.equal(f.sheet.getLastRow(), 149);
+  const request = JSON.parse(f.requests[0].options.payload); assert.equal(JSON.parse(request.input).heard, 'au vol test');
+  assert.equal(request.text.format.strict, true); assert.equal(JSON.parse(f.props.get('OPENAI_USAGE')).calls, 1);
+});
+test('owner diagnostic rejects arbitrary error fields and distinguishes quota retries and incomplete output', () => {
+  const f = fixture(), sentinel = 'never-output-this-value'; f.props.set('OPENAI_API_KEY', sentinel);
+  f.state.responseCode = 429; f.state.body = { error: { code: 'insufficient_quota', type: sentinel, param: sentinel, message: sentinel } };
+  const result = f.context.checkAuVolTranslation();
+  assert.equal(result.attempts.length, 2); assert.equal(result.attempts[1].code, 'insufficient_quota');
+  assert.equal(result.attempts[0].type, 'other'); assert.equal(result.attempts[0].param, 'other');
+  assert.equal(JSON.stringify(result).includes(sentinel), false); assert.equal(f.logs.join('').includes(sentinel), false);
+  f.state.responseCode = 200; f.state.body = { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] };
+  const incomplete = f.context.checkAuVolTranslation(); assert.equal(incomplete.outcome, 'incomplete_response');
+  assert.equal(incomplete.attempts[0].incompleteReason, 'max_output_tokens');
+});
+test('owner diagnostic success returns booleans only and uses the configurable translation request', () => {
+  const f = fixture(); f.props.set('OPENAI_API_KEY', 'diagnostic-secret'); f.props.set('OPENAI_MODEL', 'gpt-4.1-mini');
+  const result = f.context.checkAuVolTranslation();
+  assert.equal(result.ok, true); assert.equal(result.outcome, 'success');
+  assert.equal(Object.keys(result.fields).length, 8); assert.ok(Object.values(result.fields).every(value => value === true));
+  assert.equal(JSON.stringify(result).includes('le machin'), false); assert.equal(f.logs.join('').includes('Passe-moi'), false);
+  const payload = JSON.parse(f.requests[0].options.payload); assert.equal(payload.model, 'gpt-4.1-mini'); assert.equal(payload.reasoning, undefined);
+  assert.equal(f.book.writes.length, 0); assert.equal(f.logs.length, 1);
+});
+test('owner diagnostic honors daily limit and is not exposed as a public web-app action', () => {
+  const f = fixture(), token = 'diagnostic-test-token-at-least-32-characters';
+  f.props.set('APP_TOKEN', token); f.props.set('OPENAI_API_KEY', 'diagnostic-secret'); f.props.set('DAILY_LIMIT', '0');
+  assert.equal(f.context.checkAuVolTranslation().outcome, 'daily_limit'); assert.equal(f.requests.length, 0);
+  const response = JSON.parse(f.context.doPost({ postData: { contents: JSON.stringify({ action: 'checkAuVolTranslation', token }) } }).text);
+  assert.equal(response.error.code, 'bad_request'); assert.equal(f.requests.length, 0);
+});
+
+test('capture reuses one workbook handle per request, with a fresh handle on the next request', () => {
+  const f = fixture(), token = 'performance-test-token-at-least-32-characters';
+  f.props.set('APP_TOKEN', token); f.props.set('OPENAI_API_KEY', 'synthetic-test-key');
+  const request = { action: 'capture', id: randomUUID(), heard: 'machin', token };
+  const send = () => JSON.parse(f.context.doPost({ postData: { contents: JSON.stringify(request) } }).text);
+  assert.equal(send().ok, true); assert.equal(f.book.opens, 1);
+  assert.equal(send().ok, true); assert.equal(f.book.opens, 2); assert.equal(f.sheet.getLastRow(), 150);
+  assert.equal(f.requests.length, 1, 'A retry does not repeat translation');
+});
+test('patch batches only adjacent changed cells and leaves custom columns and other rows intact', () => {
+  const f = fixture(), id = f.sheet.data[1][13];
+  f.sheet.data.forEach((row, index) => row.splice(1, 0, index === 0 ? 'User notes' : 'keep this note'));
+  const other = structuredClone(f.sheet.data[2]);
+  f.context.auVolSheetAdapter_().patch(id, { word: '=safe', translation: 'meaning', example: 'example', category: 'Everyday life', literal: 'literal', register: 'neutral', show: 'Bref', updated: '2026-12-11T03:00:00Z' });
+  const batches = f.book.valueBatches.filter(batch => batch.sheet === f.sheet.id);
+  assert.deepEqual(batches.map(batch => ({ col: batch.col, width: batch.width, height: batch.height })), [
+    { col: 1, width: 1, height: 1 }, { col: 3, width: 6, height: 1 }, { col: 16, width: 1, height: 1 }
+  ]);
+  assert.equal(f.sheet.data[1][1], 'keep this note'); assert.deepEqual(f.sheet.data[2], other);
+  assert.equal(f.sheet.data[1][0], '=safe'); assert.equal(f.book.writes[0].value, "'=safe");
+  assert.ok(f.sheet.data[1][15] instanceof Date); assert.equal(f.sheet.formats.get('2:16'), 'yyyy-mm-dd hh:mm');
+});
+test('capture still reads fresh headers after translation and finds appended row by ID after a manual sort', () => {
+  const f = fixture(); f.props.set('OPENAI_API_KEY', 'synthetic-test-key');
+  const originalFetch = f.context.UrlFetchApp.fetch;
+  f.context.UrlFetchApp.fetch = (...args) => {
+    f.sheet.data = f.sheet.data.map(row => [row[13], ...row.slice(0, 13), row[14]]);
+    f.sheet.data = [f.sheet.data[0], ...f.sheet.data.slice(1).reverse()];
+    return originalFetch(...args);
+  };
+  const oldAppend = f.sheet.appendRow.bind(f.sheet);
+  f.sheet.appendRow = row => { oldAppend(row); [f.sheet.data[1], f.sheet.data[f.sheet.data.length - 1]] = [f.sheet.data.at(-1), f.sheet.data[1]]; return f.sheet; };
+  const id = randomUUID(), response = f.context.AuVolCore.create(f.context.auVolEnvironment_()).dispatch({ action: 'capture', id, heard: 'machin', show: 'Bref' });
+  assert.equal(response.ok, true); assert.equal(f.book.opens, 1); assert.equal(f.sheet.data[1][0], id);
+  assert.equal(f.sheet.data[1][1], 'le machin'); assert.equal(f.sheet.data[1][7], 'Bref');
+  assert.ok(f.sheet.data[1][8] instanceof Date); assert.equal(f.sheet.formats.get('2:9'), 'yyyy-mm-dd hh:mm');
+  assert.equal(f.sheet.formats.get('2:15'), 'yyyy-mm-dd hh:mm');
+  assert.equal(f.book.formatBatches.filter(batch => batch.sheet === f.sheet.id).length, 1);
 });

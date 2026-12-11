@@ -254,5 +254,5 @@ var AuVolCore = (function () {
     }
     return { dispatch: dispatch, sweep: sweep };
   }
-  return { create: create, normalizeWord: normalizeWord, escapeFormula: escapeFormula, fields: FIELDS, columns: COLUMNS, version: VERSION, fault: fault, registers: REGISTERS };
+  return { create: create, validateTranslation: validTranslation, normalizeWord: normalizeWord, escapeFormula: escapeFormula, fields: FIELDS, columns: COLUMNS, version: VERSION, fault: fault, registers: REGISTERS };
 }());

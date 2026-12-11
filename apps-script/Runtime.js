@@ -9,8 +9,9 @@ function auVolLock_(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 function auVolReceiptKey_(key) { return 'R:' + auVolHash_(key); }
-function auVolHistory_() {
-  var props = auVolProps_(), book = auVolBook_(), stored = props.getProperty('SYNC_HISTORY_SHEET_ID');
+function auVolHistory_(book) {
+  book = book || auVolBook_();
+  var props = auVolProps_(), stored = props.getProperty('SYNC_HISTORY_SHEET_ID');
   if (stored) {
     var existing = book.getSheetById(Number(stored));
     if (!existing) throw AuVolCore.fault('server_error', 'The sync history tab is missing. Restore it before syncing to preserve retry safety.');
@@ -25,8 +26,8 @@ function auVolHistory_() {
   props.setProperty('SYNC_HISTORY_SHEET_ID', String(sheet.getSheetId()));
   return sheet;
 }
-function auVolHistoryLocate_(key) {
-  var sheet = auVolHistory_(), headers = auVolHeaders_(sheet, ['Operation ID', 'Receipt']);
+function auVolHistoryLocate_(key, book) {
+  var sheet = auVolHistory_(book), headers = auVolHeaders_(sheet, ['Operation ID', 'Receipt']);
   var row = 0, count = sheet.getLastRow();
   if (count > 1) {
     var matches = sheet.getRange(2, headers.map['Operation ID'], count - 1, 1).createTextFinder(auVolReceiptKey_(key)).matchEntireCell(true).useRegularExpression(false).findAll();
@@ -35,13 +36,13 @@ function auVolHistoryLocate_(key) {
   }
   return { sheet: sheet, headers: headers, row: row };
 }
-function auVolReceiptGet_(key) {
-  var found = auVolHistoryLocate_(key);
+function auVolReceiptGet_(key, book) {
+  var found = auVolHistoryLocate_(key, book);
   if (!found.row) return null;
   return JSON.parse(found.sheet.getRange(found.row, found.headers.map.Receipt).getValue());
 }
-function auVolReceiptPut_(key, receipt) {
-  var found = auVolHistoryLocate_(key), value = JSON.stringify(receipt);
+function auVolReceiptPut_(key, receipt, book) {
+  var found = auVolHistoryLocate_(key, book), value = JSON.stringify(receipt);
   if (found.row) found.sheet.getRange(found.row, found.headers.map.Receipt).setValue(value);
   else {
     var row = new Array(found.headers.width).fill('');
@@ -71,33 +72,35 @@ function auVolJournalWrite_(payload) {
   props.setProperties(updates, false);
   props.setProperty('J:head', JSON.stringify({ count: pieces.length, hash: auVolHash_(encoded) }));
 }
-function auVolRecover_() {
+function auVolRecover_(book) {
   var props = auVolProps_(), head = props.getProperty('J:head');
   if (!head) return;
   head = JSON.parse(head);
   var encoded = '';
   for (var i = 0; i < head.count; i++) encoded += props.getProperty('J:' + i) || '';
   if (auVolHash_(encoded) !== head.hash) throw AuVolCore.fault('server_error', 'A saved sync operation needs recovery. No new changes were written.');
-  var plan = JSON.parse(encoded), sheet = auVolSheetAdapter_();
+  book = book || auVolBook_();
+  var plan = JSON.parse(encoded), sheet = auVolSheetAdapter_(book);
   plan.changes.forEach(function (change) {
     if (change.type === 'append') sheet.append(change.entry);
     else if (change.type === 'patch') sheet.patch(change.id, change.fields);
     else if (change.type === 'delete') sheet.remove(change.id);
     else if (change.type === 'receipt') {
-      auVolReceiptPut_(change.key, change.receipt);
+      auVolReceiptPut_(change.key, change.receipt, book);
       CacheService.getScriptCache().remove(auVolReceiptKey_(change.key));
     }
   });
   SpreadsheetApp.flush();
-  auVolReceiptPut_(plan.key, plan.receipt);
+  auVolReceiptPut_(plan.key, plan.receipt, book);
   SpreadsheetApp.flush();
   props.deleteProperty('J:head');
   for (var j = 0; j < head.count; j++) props.deleteProperty('J:' + j);
 }
 function auVolEnvironment_() {
-  var cache = CacheService.getScriptCache(), props = auVolProps_();
+  // This handle belongs to one request/sweep environment, never a persistent cross-request cache.
+  var cache = CacheService.getScriptCache(), book = auVolBook_();
   return {
-    withLock: auVolLock_, recover: auVolRecover_, sheet: auVolSheetAdapter_(),
+    withLock: auVolLock_, recover: function () { auVolRecover_(book); }, sheet: auVolSheetAdapter_(book),
     now: function () { return new Date().toISOString(); }, uuid: function () { return Utilities.getUuid(); },
     cache: {
       get: function (key) { var value = cache.get(auVolReceiptKey_(key)); return value ? JSON.parse(value) : null; },
@@ -105,9 +108,9 @@ function auVolEnvironment_() {
       remove: function (key) { cache.remove(auVolReceiptKey_(key)); }
     },
     receipts: {
-      get: auVolReceiptGet_
+      get: function (key) { return auVolReceiptGet_(key, book); }
     },
-    commit: function (key, changes, receipt) { auVolJournalWrite_({ key: key, changes: changes, receipt: receipt }); auVolRecover_(); },
+    commit: function (key, changes, receipt) { auVolJournalWrite_({ key: key, changes: changes, receipt: receipt }); auVolRecover_(book); },
     translate: auVolTranslate_
   };
 }

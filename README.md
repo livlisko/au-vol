@@ -44,7 +44,7 @@ Select `setupAuVol` in the editor's function dropdown and click Run. Approve the
 
 The owner approved replacing `spreadsheets.currentonly` with `spreadsheets`: Google's web-app runtime cannot use a bound spreadsheet's active-container shortcut, and `openById` requires the full Sheets scope. The code fixes the spreadsheet ID and vocabulary tab ID. The other scopes are only `script.external_request` and `script.scriptapp`.
 
-In OpenAI Platform, set a project monthly spend limit under Settings → Limits, and enable hard-limit enforcement. Budget exhaustion leaves captures pending instead of losing them. See [OpenAI project limits](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
+In OpenAI Platform, set a monthly hard spend limit on the Au vol API key, or a project monthly spend limit under Settings → Limits with hard-limit enforcement. Budget exhaustion leaves captures pending instead of losing them. Give the key an expiration date and replace it in Script Properties before it expires. See [OpenAI project and key limits](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
 
 ## Install and connect
 
@@ -81,6 +81,8 @@ The production endpoint is the public deployment URL in `js/config-v1.js`. That 
 Generate a fresh cryptographically random token of at least 32 characters. Set `APP_TOKEN` in Script Properties. No deployment is needed. Open Settings → Change access key on every device and connect with the new value. Old tokens stop working immediately, while queued changes remain on the device until it reconnects.
 
 Rotate `OPENAI_API_KEY` directly in Script Properties and revoke the old API key in OpenAI Platform. Never put either secret in Git, logs, issue comments or screenshots.
+
+If translations remain pending, run `checkAuVolTranslation` from the owner's Apps Script editor. It uses synthetic input and reports only safe HTTP/error metadata and validation booleans, with no key, raw response or vocabulary. It is not a public web-app action. Check API credits, key permissions and the configured model against that result.
 
 ## Change the model or daily limit
 

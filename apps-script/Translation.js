@@ -37,9 +37,13 @@ function auVolReserveCall_() {
     return true;
   });
 }
-function auVolTranslate_(request, categories) {
+function auVolTranslate_(request, categories, diagnostic) {
   var props = auVolProps_(), key = props.getProperty('OPENAI_API_KEY'), model = props.getProperty('OPENAI_MODEL') || 'gpt-6-luna';
-  if (!key || !categories.length) throw AuVolCore.fault('translation_failed', 'Translation is not configured yet.');
+  function report(metadata) { if (typeof diagnostic === 'function') diagnostic(metadata); }
+  if (!key || !categories.length) {
+    report({ outcome: 'not_configured', keyConfigured: !!key, categoriesPresent: !!categories.length });
+    throw AuVolCore.fault('translation_failed', 'Translation is not configured yet.');
+  }
   var payload = {
     model: model, store: false, temperature: 0.2, max_output_tokens: 1200,
     instructions: auVolPrompt_(categories),
@@ -48,27 +52,97 @@ function auVolTranslate_(request, categories) {
   };
   if (/^gpt-(5|6)/.test(model)) payload.reasoning = { effort: 'none' };
   for (var attempt = 0; attempt < 2; attempt++) {
-    if (!auVolReserveCall_()) throw AuVolCore.fault('translation_failed', 'The daily translation limit has been reached.');
+    var reserved;
+    try { reserved = auVolReserveCall_(); }
+    catch (reserveError) {
+      report({ outcome: reserveError.code === 'busy' ? 'busy' : 'daily_limit_configuration' });
+      throw reserveError;
+    }
+    if (!reserved) {
+      report({ outcome: 'daily_limit' });
+      throw AuVolCore.fault('translation_failed', 'The daily translation limit has been reached.');
+    }
     var response;
     try {
       response = UrlFetchApp.fetch('https://api.openai.com/v1/responses', {
         method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + key },
         payload: JSON.stringify(payload), muteHttpExceptions: true
       });
-    } catch (_) { throw AuVolCore.fault('translation_failed', 'Translation is temporarily unavailable.'); }
+    } catch (_) { report({ outcome: 'network_error' }); throw AuVolCore.fault('translation_failed', 'Translation is temporarily unavailable.'); }
     var code = response.getResponseCode();
+    if (typeof diagnostic === 'function') report({ attempt: auVolSafeHttpDiagnostic_(response, attempt + 1) });
     if ((code === 429 || code >= 500) && attempt === 0) { Utilities.sleep(800); continue; }
-    if (code < 200 || code >= 300) throw AuVolCore.fault('translation_failed', 'Translation is temporarily unavailable.');
+    if (code < 200 || code >= 300) { report({ outcome: 'http_error' }); throw AuVolCore.fault('translation_failed', 'Translation is temporarily unavailable.'); }
     try {
       var body = JSON.parse(response.getContentText());
-      if (body.status !== 'completed') throw new Error('Incomplete');
+      if (body.status !== 'completed') {
+        report({ outcome: 'incomplete_response' });
+        throw new Error('Incomplete');
+      }
       var pieces = [];
       (body.output || []).forEach(function (item) {
         if (item.type === 'message') (item.content || []).forEach(function (content) { if (content.type === 'output_text') pieces.push(content.text); });
       });
-      if (pieces.length !== 1) throw new Error('No structured translation');
-      return JSON.parse(pieces[0]);
-    } catch (_) { throw AuVolCore.fault('translation_failed', 'The translation was incomplete.'); }
+      if (pieces.length !== 1) { report({ outcome: 'missing_structured_output' }); throw new Error('No structured translation'); }
+      var translated = JSON.parse(pieces[0]);
+      report({ outcome: 'parsed' });
+      return translated;
+    } catch (_) { report({ parseFailed: true }); throw AuVolCore.fault('translation_failed', 'The translation was incomplete.'); }
   }
   throw AuVolCore.fault('translation_failed', 'Translation is temporarily unavailable.');
+}
+
+/* Diagnostics are deliberately separate from doPost and expose only enumerated metadata. */
+function auVolDiagnosticValue_(value, allowed) {
+  if (value == null) return null;
+  return allowed.indexOf(value) >= 0 ? value : 'other';
+}
+function auVolSafeHttpDiagnostic_(response, attempt) {
+  var status = Number(response.getResponseCode());
+  var safe = { attempt: attempt, httpStatus: isFinite(status) && status >= 100 && status <= 599 ? status : 0, code: null, type: null, param: null };
+  try {
+    var body = JSON.parse(response.getContentText()), error = body && body.error;
+    if (error && typeof error === 'object') {
+      safe.code = auVolDiagnosticValue_(error.code, ['invalid_api_key', 'insufficient_quota', 'rate_limit_exceeded', 'model_not_found', 'invalid_model', 'unsupported_parameter', 'unsupported_value', 'invalid_value', 'invalid_request_error', 'permission_denied', 'billing_hard_limit_reached', 'account_deactivated', 'context_length_exceeded', 'invalid_json_schema', 'server_error', 'engine_overloaded']);
+      safe.type = auVolDiagnosticValue_(error.type, ['invalid_request_error', 'authentication_error', 'permission_error', 'rate_limit_error', 'server_error', 'api_error', 'billing_error', 'insufficient_quota']);
+      safe.param = auVolDiagnosticValue_(error.param, ['model', 'temperature', 'reasoning', 'reasoning.effort', 'text', 'text.format', 'text.format.schema', 'max_output_tokens', 'input', 'store']);
+    }
+    if (body && body.status != null) safe.responseStatus = auVolDiagnosticValue_(body.status, ['completed', 'incomplete', 'failed', 'cancelled', 'queued', 'in_progress']);
+    if (body && body.incomplete_details) safe.incompleteReason = auVolDiagnosticValue_(body.incomplete_details.reason, ['max_output_tokens', 'content_filter']);
+  } catch (_) { safe.responseStatus = 'non_json'; }
+  return safe;
+}
+function checkAuVolTranslation() {
+  // Run only from the owner's authorized Apps Script editor. This function is not a web-app action.
+  // It uses synthetic input and never writes a vocabulary row. It consumes the normal daily call budget.
+  var configured = auVolProps_().getProperty('OPENAI_MODEL') || 'gpt-6-luna';
+  var safeModel = /^(gpt-[a-z0-9.-]+|o[1-9][a-z0-9.-]*)$/.test(configured) && configured.length <= 100 ? configured : 'invalid_configuration';
+  var result = { action: 'checkAuVolTranslation', ok: false, model: safeModel, outcome: 'not_started', attempts: [], fields: {} };
+  try {
+    var categories = auVolLock_(function () {
+      return Array.from(new Set(auVolSheetAdapter_().read().map(function (row) { return String(row.category || '').trim(); }).filter(Boolean)));
+    });
+    var value = auVolTranslate_({ heard: 'au vol test', line: '', show: '' }, categories, function (metadata) {
+      if (metadata.attempt) result.attempts.push(metadata.attempt);
+      if (metadata.outcome) result.outcome = metadata.outcome;
+      if (metadata.keyConfigured != null) result.keyConfigured = metadata.keyConfigured;
+      if (metadata.categoriesPresent != null) result.categoriesPresent = metadata.categoriesPresent;
+      if (metadata.parseFailed && result.outcome !== 'incomplete_response' && result.outcome !== 'missing_structured_output') result.outcome = 'invalid_json';
+    });
+    ['word', 'translation', 'literal', 'register', 'category', 'example', 'confidence'].forEach(function (field) { result.fields[field] = typeof value[field] === 'string'; });
+    result.fields.word = result.fields.word && !!value.word.trim();
+    result.fields.translation = result.fields.translation && !!value.translation.trim();
+    result.fields.register = AuVolCore.registers.indexOf(value.register) >= 0;
+    result.fields.category = categories.indexOf(value.category) >= 0;
+    result.fields.confidence = ['high', 'medium', 'low'].indexOf(value.confidence) >= 0;
+    result.fields.alternatives = Array.isArray(value.alternatives);
+    try { AuVolCore.validateTranslation(value, categories); }
+    catch (_) { result.outcome = 'structured_output_invalid'; throw AuVolCore.fault('translation_failed', 'Invalid structured output.'); }
+    result.ok = true;
+    result.outcome = 'success';
+  } catch (_) {
+    if (result.outcome === 'not_started' || result.outcome === 'parsed') result.outcome = 'server_error';
+  }
+  console.log(JSON.stringify(result));
+  return result;
 }
