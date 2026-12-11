@@ -3,7 +3,6 @@ function auVolHash_(text) {
   return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8)).replace(/=+$/, '');
 }
 function auVolProps_() { return PropertiesService.getScriptProperties(); }
-function auVolBytes_(text) { return Utilities.newBlob(text).getBytes().length; }
 function auVolLock_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw AuVolCore.fault('busy', 'Au vol is syncing another change. Please try again.');
@@ -51,15 +50,22 @@ function auVolReceiptPut_(key, receipt) {
     found.sheet.appendRow(row);
   }
 }
-function auVolJournalWrite_(payload) {
-  var props = auVolProps_(), encoded = JSON.stringify(payload), pieces = [];
-  // Chunk by code points so UTF-8 values always stay below Apps Script's 9 KB property limit.
-  var piece = '';
-  Array.from(encoded).forEach(function (char) {
-    if (auVolBytes_(piece + char) > 7000) { pieces.push(piece); piece = ''; }
+function auVolUtf8Chunks_(text) {
+  // Count each Unicode code point once. Avoid a Google Utilities blob call for every character.
+  // Iteration preserves surrogate pairs, and each property stays below the 9 KB service limit.
+  var pieces = [], piece = '', bytes = 0;
+  for (var char of text) {
+    var point = char.codePointAt(0);
+    var size = point <= 0x7F ? 1 : point <= 0x7FF ? 2 : point <= 0xFFFF ? 3 : 4;
+    if (bytes + size > 7000) { pieces.push(piece); piece = ''; bytes = 0; }
     piece += char;
-  });
+    bytes += size;
+  }
   pieces.push(piece);
+  return pieces;
+}
+function auVolJournalWrite_(payload) {
+  var props = auVolProps_(), encoded = JSON.stringify(payload), pieces = auVolUtf8Chunks_(encoded);
   var updates = {};
   pieces.forEach(function (p, i) { updates['J:' + i] = p; });
   props.setProperties(updates, false);

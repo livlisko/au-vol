@@ -168,3 +168,26 @@ test('authenticated release verification compares original columns with the migr
   f.sheet.data[2][1] = 'changed';
   assert.equal(ping().verification.ok, false);
 });
+
+test('UTF-8 journal chunking round-trips mixed Unicode within byte limits without blob service calls', () => {
+  const f = fixture();
+  f.context.Utilities.newBlob = () => { throw new Error('Chunking must not call the blob service'); };
+  const samples = [
+    '', 'a'.repeat(7000), 'a'.repeat(6999) + 'é', 'a'.repeat(6998) + '界',
+    'a'.repeat(6997) + '𐐷', 'é界𐐷e\u0301'.repeat(2400),
+    JSON.stringify({ word: 'a'.repeat(6990) + '\ud800', example: 'café 你好 𐐷'.repeat(1200) })
+  ];
+  for (const value of samples) {
+    const chunks = f.context.auVolUtf8Chunks_(value);
+    assert.equal(chunks.join(''), value);
+    for (const chunk of chunks) assert.ok(Buffer.byteLength(chunk, 'utf8') <= 7000, 'Property stays within UTF-8 byte limit');
+  }
+  const id = f.sheet.data[1][13], example = 'café 你好 𐐷'.repeat(1300);
+  f.context.auVolJournalWrite_({ key: 'unicode-round-trip', changes: [{ type: 'patch', id, fields: { example } }], receipt: { target: id } });
+  const head = JSON.parse(f.props.get('J:head')); assert.ok(head.count > 1);
+  for (let i = 0; i < head.count; i++) assert.ok(Buffer.byteLength(f.props.get(`J:${i}`), 'utf8') <= 7000);
+  f.context.auVolRecover_();
+  assert.equal(f.sheet.data[1][2], example);
+  assert.equal(f.context.auVolReceiptGet_('unicode-round-trip').target, id);
+  assert.equal(f.props.has('J:head'), false);
+});
