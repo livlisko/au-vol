@@ -1,0 +1,10 @@
+node_modules/
+.clasprc.json
+.env
+.env.*
+*.local.*
+private/
+.DS_Store
+coverage/
+playwright-report/
+test-results/
