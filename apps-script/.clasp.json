@@ -1,0 +1,12 @@
+{
+  "scriptId": "1Mta9eCmQjug14dhcvADYrj5yZ-YPcpH_3ugMIREPDiBi2rdf5i8eaydO",
+  "rootDir": ".",
+  "parentId": "1Uwq66DBWfeerlmUnZ9WYnPnYgzZvwJRv49L93DChtog",
+  "filePushOrder": [
+    "Core.js",
+    "SheetAdapter.js",
+    "Runtime.js",
+    "Translation.js",
+    "Setup.js"
+  ]
+}

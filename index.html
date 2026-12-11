@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0F1D45">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Au vol">
+  <meta name="description" content="Catch French words in the moment. Keep them for later.">
+  <meta name="referrer" content="no-referrer">
+  <title>Au vol</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg">
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./css/styles-v1.css">
+  <script type="module" src="./js/app-v1.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="app-shell">
+    <header class="app-header"><a class="brand" href="./" aria-label="Au vol home">Au vol<span aria-hidden="true"></span></a><span id="sync-indicator" class="sync-indicator" role="status">Connecting</span></header>
+    <nav id="tabs" class="tabs" aria-label="Main navigation" hidden>
+      <button type="button" data-tab="catch" aria-current="page"><img src="./assets/icons/catch.svg" alt="">Catch</button>
+      <button type="button" data-tab="library"><img src="./assets/icons/library.svg" alt="">Library</button>
+      <button type="button" data-tab="study"><img src="./assets/icons/study.svg" alt="">Study</button>
+    </nav>
+    <main id="main" tabindex="-1">
+      <section id="setup-screen" class="screen setup-screen" aria-labelledby="setup-title" hidden>
+        <div class="setup-mark" aria-hidden="true"><span></span></div><h1 id="setup-title">Catch it. Keep it.</h1><p class="intro">Your French, as you hear it.</p>
+        <form id="setup-form" class="setup-form"><label for="access-key">Paste your access key</label><div class="key-row"><input id="access-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required><button id="paste-key" class="secondary" type="button">Paste</button></div><button id="connect-button" class="primary" type="submit">Connect</button><p id="setup-error" class="form-message" role="status"></p></form>
+        <p class="muted small">Use the same key on your iPhone and Mac. Your words stay together.</p>
+      </section>
+      <section id="catch-screen" class="screen" aria-label="Catch" hidden>
+        <button id="watching-toggle" type="button" class="watching-chip" aria-expanded="false" aria-controls="watching-panel"><span>Now watching</span><strong id="watching-label">Not watching anything</strong><img src="./assets/icons/chevron.svg" alt=""></button>
+        <div id="watching-panel" class="watching-panel" hidden><form id="watching-form"><label for="show-input">What are you watching?</label><div class="inline-form"><input id="show-input" maxlength="80" placeholder="Add a show" autocomplete="off"><button type="submit" class="secondary">Set show</button></div></form><div id="recent-shows" class="chip-list"></div><button id="clear-show" type="button" class="text-button">Not watching anything</button></div>
+        <form id="capture-form" class="capture-form"><label class="sr-only" for="heard-input">Type what you heard</label><input id="heard-input" class="heard-input" name="heard" placeholder="Type what you heard" maxlength="200" required autocorrect="off" autocapitalize="off" spellcheck="false" lang="fr" enterkeyhint="go" autocomplete="off"><details id="line-details"><summary>Add the line<img src="./assets/icons/chevron.svg" alt=""></summary><label class="sr-only" for="line-input">The line you heard</label><textarea id="line-input" name="line" rows="2" maxlength="400" placeholder="The sentence you heard" lang="fr"></textarea></details><button type="submit" class="primary translate-button">Translate</button></form>
+        <p id="catch-error" class="form-message" role="status"></p><div id="result" aria-live="polite" aria-atomic="true"></div>
+        <section class="session-section" aria-labelledby="session-title"><h2 id="session-title">This session</h2><div id="session-list" class="session-list"></div></section>
+      </section>
+      <section id="library-screen" class="screen" aria-labelledby="library-title" hidden>
+        <div class="section-heading"><h1 id="library-title">Library</h1><button id="settings-button" class="icon-button" type="button" aria-label="Open settings"><img src="./assets/icons/settings.svg" alt=""></button></div>
+        <label class="search-field"><img src="./assets/icons/search.svg" alt=""><span class="sr-only">Search your vocabulary</span><input id="search-input" type="search" placeholder="Search your vocabulary" autocomplete="off"></label>
+        <div class="filters"><label><span class="sr-only">Filter by show</span><select id="filter-show"><option value="">All shows</option></select></label><label><span class="sr-only">Filter by category</span><select id="filter-category"><option value="">All categories</option></select></label><label><span class="sr-only">Filter by study status</span><select id="filter-study"><option value="">All stages</option><option value="New">New</option><option value="Learning">Learning</option><option value="Known">Known</option></select></label></div>
+        <div class="list-toolbar"><label for="sort-input">Sort <select id="sort-input"><option value="newest">Newest</option><option value="lookups">Most looked up</option><option value="az">A to Z</option></select></label><span id="library-count" class="muted small"></span></div><div id="library-list" class="library-list"></div>
+      </section>
+      <section id="study-screen" class="screen" aria-labelledby="study-title" hidden>
+        <div class="section-heading"><h1 id="study-title">Study</h1><label class="language-toggle"><span id="language-label">French first</span><input id="language-first" type="checkbox" role="switch" checked aria-label="Show French first"><span class="switch" aria-hidden="true"></span></label></div><p id="study-progress" class="study-progress"></p><div id="study-content"></div>
+      </section>
+    </main>
+  </div>
+  <dialog id="detail-dialog" class="modal"><div class="modal-heading"><h2 id="detail-title">Edit word</h2><button class="icon-button" type="button" data-close="detail-dialog" aria-label="Close word"><img src="./assets/icons/close.svg" alt=""></button></div><form id="detail-form"><label>French<input name="word" maxlength="200" required lang="fr"></label><label>Translation<input name="translation" maxlength="1000"></label><label>Literal meaning<input name="literal" maxlength="1000"></label><label>Example<textarea name="example" rows="2" maxlength="1000" lang="fr"></textarea></label><div class="form-pair"><label>Category<select name="category" id="edit-category"></select></label><label>Register<select name="register"><option value="">Not set</option><option>neutral</option><option>familier</option><option>argot</option><option>soutenu</option><option>vulgaire</option></select></label></div><label id="new-category-label" hidden>New category<input id="new-category" maxlength="80"></label><label>Show<input name="show" maxlength="80"></label><p id="detail-error" class="form-message" role="status"></p><button id="save-detail" type="submit" class="primary">Save changes</button><button id="delete-word" type="button" class="danger text-button">Delete word</button></form></dialog>
+  <dialog id="settings-dialog" class="modal"><div class="modal-heading"><h2>Settings</h2><button class="icon-button" type="button" data-close="settings-dialog" aria-label="Close settings"><img src="./assets/icons/close.svg" alt=""></button></div><dl id="sync-details" class="sync-details"></dl><div id="outbox-errors" class="outbox-errors"></div><button id="retry-sync" class="secondary" type="button">Sync now</button><a class="settings-link" href="https://docs.google.com/spreadsheets/d/1Uwq66DBWfeerlmUnZ9WYnPnYgzZvwJRv49L93DChtog/edit?gid=1878315182" target="_blank" rel="noopener noreferrer">Open Google Sheet</a><button id="change-key" class="text-button" type="button">Change access key</button><p id="versions" class="muted small"></p></dialog>
+  <div id="notice" class="toast" role="status" hidden></div>
+</body>
+</html>
