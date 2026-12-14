@@ -1,5 +1,17 @@
 # Au vol release verification
 
+## Sentence support — December 14, 2026
+
+- Released app/server 1.1.0. Apps Script deployment version 7 uses the same permanent URL. GitHub Pages successfully built implementation commit `52d264049bd0a69add3031b1371cf7d12ca47bb6`.
+- All 96 Node tests passed: 60 backend and 36 client. Independent review, syntax/asset checks, whitespace checks and a credential scan passed. Tests cover full-target translation, collapse protection before dedupe, punctuation-only repeated-context differences, long edits/recovery, and safe alternative selection on a duplicate result.
+- Synthetic browser QA verified multiline capture, Enter versus Shift+Enter, whole-entry Library editing and flashcard reveal. Longer text wrapped without horizontal overflow at phone and desktop widths. The v1 assets remain unchanged, and IndexedDB schema/storage are unchanged.
+- Live testing verified a three-sentence, 280-character capture from the published origin. All French clauses and the complete English translation persisted in one row, with no repeated Example. A separate short conjugated sentence retained its person and mood. Both temporary entries were removed.
+- Repaired the reported full-passage capture in its existing row. Its ID, original Heard as, Added, lookup count and study history were preserved. A before/after comparison confirmed the other 149 entries were unchanged and the final vocabulary count remained 150, with no extra test entries.
+- The repaired entry appeared correctly in live Library and Study. Screenshots were inspected at 375×812 and 1280×900; no horizontal overflow. Settings showed app/server 1.1.0, zero waiting operations and no error. Browser console warnings/errors: none.
+- Reloading an existing v1 browser page loaded the v2 frontend successfully. An already-open installed page needs a reload or complete close/reopen to receive the new multiline field; merely foregrounding a retained page may keep the old frontend. Physical-device installation was not retested.
+
+The earlier release verification below is retained as historical evidence.
+
 ## Local verification
 
 - 78 Node tests passed using the built-in runner and in-memory spreadsheet adapters, including UTF-8 journal chunk boundaries, complete recovery, safe owner diagnostics and spreadsheet-call optimizations.
