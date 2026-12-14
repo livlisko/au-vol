@@ -1,6 +1,6 @@
 # Au vol
 
-Catch French words while watching TV, then browse and study them on iPhone and Mac.
+Catch French words, expressions and complete sentences while watching TV, then browse and study them on iPhone and Mac.
 
 - App: https://livlisko.github.io/au-vol/
 - Source: https://github.com/livlisko/au-vol
@@ -16,6 +16,12 @@ Plain HTML, self-hosted Atkinson Hyperlegible fonts, CSS, and JavaScript ES modu
 IndexedDB stores the device's cache, settings and ordered outbox. Every change is committed locally before sending. POST requests use `text/plain;charset=utf-8` to avoid CORS preflight. The Apps Script backend authenticates the app access token, translates using OpenAI, and changes only the appropriate spreadsheet cells. The spreadsheet is the source of truth. Manual spreadsheet edits are picked up on refresh; unsent local changes remain protected.
 
 Offline and temporarily failed operations retry after 2, 5, 15 and 60 seconds, then on the next open/foreground/reconnection. Validation errors stay in Settings for review. Failed translations are saved as pending and retried by a 15-minute trigger. A durable operation history makes retries safe even after the six-hour result cache expires, including a lost response after a duplicate lookup.
+
+## Capture words and sentences
+
+Paste the text you want to learn in the main Catch field: a word, an expression, a sentence or a short passage, up to 2,000 characters. Au vol keeps and translates the complete input as one entry. For full sentences it preserves pronouns, tense and all clauses; it does not extract a dictionary word from the passage. Standalone vocabulary still gets normal dictionary forms and noun articles.
+
+Use Add the line only for extra context around a smaller target. On a keyboard, Enter translates and Shift+Enter adds a line break. Longer entries wrap in Catch, Library, the editor and Study. They use the same Sheet columns and sync flow as individual words; no migration is needed.
 
 ## Spreadsheet safeguards
 
@@ -74,7 +80,7 @@ Never create a replacement deployment: updating the recorded ID keeps the endpoi
 
 For frontend changes, increment the JavaScript/CSS filename version suffixes, update every import, `index.html`, the shell list and cache version in `sw.js`. Keep `index.html` network-first. Then commit and push to `main`; GitHub Pages publishes from the root of that branch. Check the Pages build and live URL. A local-only change is not complete.
 
-The production endpoint is the public deployment URL in `js/config-v1.js`. That file contains no credential. Local browser testing may use an external temporary mock server, but mock endpoints, synthetic fixtures, test keys, screenshots and private files must never replace production configuration.
+The production endpoint is the public deployment URL in `js/config-v2.js`. That file contains no credential. Local browser testing may use an external temporary mock server, but mock endpoints, synthetic fixtures, test keys, screenshots and private files must never replace production configuration.
 
 ## Rotate the access key
 

@@ -109,7 +109,7 @@ test('crash after append is recovered without a second row', () => {
 });
 test('invalid captures fail before translation or mutation', () => {
   const f = fixture();
-  for (const fields of [{ heard: '' }, { heard: ' '.repeat(5) }, { heard: 'a'.repeat(201) }, { line: 'a'.repeat(401) }, { show: 'a'.repeat(81) }, { id: 'not-a-uuid' }, { allowDuplicate: 'yes' }]) assert.throws(() => f.core.dispatch(capture(fields)), e => e.code === 'bad_request');
+  for (const fields of [{ heard: '' }, { heard: ' '.repeat(5) }, { heard: 'a'.repeat(2001) }, { line: 'a'.repeat(2001) }, { show: 'a'.repeat(81) }, { id: 'not-a-uuid' }, { allowDuplicate: 'yes' }]) assert.throws(() => f.core.dispatch(capture(fields)), e => e.code === 'bad_request');
   assert.equal(f.state.calls, 0); assert.equal(f.writes.length, 0);
 });
 test('update only permitted fields, respects sorting, and introduces a new allowed category', () => {
@@ -247,4 +247,127 @@ test('queued study of a manually deleted row succeeds as an idempotent tombstone
   const response = f.core.dispatch(request); assert.equal(response.ok, true); assert.equal(response.deleted, true); assert.equal(response.id, deletedID);
   f.cache.clear(); const replay = f.core.dispatch(request); assert.equal(replay.ok, true); assert.equal(replay.deleted, true); assert.equal(f.writes.length, 0);
   assert.throws(() => f.core.dispatch(mutation('update', deletedID, { fields: { word: 'new value' } })), error => error.code === 'bad_request');
+});
+
+// Invented language samples only. Never copy a user's captured text into source or fixtures.
+const passage = "J'aurais dû fermer la fenêtre. Maintenant, le tapis est mouillé.";
+const passageEnglish = 'I should have closed the window. Now the rug is wet.';
+const passageTranslation = fields => translated({ word: passage, translation: passageEnglish, example: '', register: 'neutral', ...fields });
+
+test('whole-passage capture preserves every clause, dedupes only the passage, and removes a repeated example', () => {
+  const lemma = base({ word: 'devoir', translation: 'must / have to' }), f = fixture([lemma]);
+  f.state.translation = request => { assert.equal(request.heard, passage); assert.equal(request.line, undefined); return passageTranslation({ example: passage }); };
+  const first = f.core.dispatch(capture({ heard: passage }));
+  assert.equal(first.entry.word, passage); assert.equal(first.entry.translation, passageEnglish);
+  assert.equal(first.entry.heard, passage); assert.equal(first.entry.example, ''); assert.equal(first.duplicateOf, undefined);
+  assert.equal(f.entries.find(e => e.id === lemma.id).lookups, 1); assert.equal(f.entries.length, 2);
+  const repeated = f.core.dispatch(capture({ heard: passage }));
+  assert.equal(repeated.duplicateOf, first.entry.id); assert.equal(repeated.entry.lookups, 2);
+  assert.equal(f.entries.find(e => e.id === lemma.id).lookups, 1); assert.equal(f.entries.length, 2);
+});
+test('obvious phrase-to-headword collapse is saved pending before it can dedupe into an existing word', () => {
+  const word = base({ word: 'la plage', translation: 'beach' }), f = fixture([word]);
+  const heard = 'Je vais à la plage demain.';
+  f.state.translation = () => translated({ word: 'la plage', translation: 'beach' });
+  const request = capture({ heard }), result = f.core.dispatch(request);
+  assert.equal(result.error.code, 'translation_failed'); assert.equal(result.entry.status, 'pending');
+  assert.equal(result.entry.word, heard); assert.equal(result.entry.heard, heard); assert.equal(f.entries[0].lookups, 1);
+  assert.equal(result.duplicateOf, undefined); assert.equal(f.entries.length, 2);
+  f.core.sweep(); assert.equal(f.entries[0].lookups, 1); assert.equal(f.entries[1].status, 'pending');
+  f.state.translation = () => translated({ word: heard, translation: 'I am going to the beach tomorrow.', example: '' });
+  f.core.sweep(); assert.equal(f.entries[1].status, 'ok'); assert.equal(f.entries[1].word, heard); assert.equal(f.entries[0].lookups, 1);
+});
+test('retranslate repairs a whole-input row without changing its ID or keeping a redundant context example', () => {
+  const originalHeard = passage.replace('fenêtre', 'fenetre');
+  const wrong = base({ word: 'devoir', translation: 'must', heard: originalHeard, example: passage });
+  const f = fixture([wrong]);
+  f.state.translation = request => { assert.equal(request.heard, originalHeard); assert.equal(request.line, ''); return passageTranslation({ example: passage }); };
+  const response = f.core.dispatch(mutation('retranslate', wrong.id, { heard: originalHeard }));
+  assert.equal(response.entry.id, wrong.id); assert.equal(response.entry.word, passage); assert.equal(response.entry.translation, passageEnglish);
+  assert.equal(response.entry.heard, originalHeard); assert.equal(response.entry.example, ''); assert.equal(f.entries.length, 1);
+});
+test('retranslate rejects collapsed output, retains the complete target, and sweep can later finish it', () => {
+  const f = fixture([base({ heard: passage, word: passage, translation: '', status: 'pending', example: '' })]);
+  const id = f.entries[0].id; f.state.translation = () => translated({ word: 'devoir', translation: 'must' });
+  const result = f.core.dispatch(mutation('retranslate', id, { heard: passage }));
+  assert.equal(result.error.code, 'translation_failed'); assert.equal(result.entry.word, passage); assert.equal(result.entry.status, 'pending');
+  f.state.translation = () => passageTranslation(); f.core.sweep();
+  assert.equal(f.entries[0].word, passage); assert.equal(f.entries[0].translation, passageEnglish); assert.equal(f.entries[0].status, 'ok');
+});
+test('a distinct context line remains context for the entire target on capture, retranslate and pending sweep', () => {
+  const line = 'La pluie a commencé pendant notre absence.', f = fixture();
+  f.state.translation = request => { assert.equal(request.heard, passage); assert.equal(request.line, line); throw new Error('Temporary failure'); };
+  const first = f.core.dispatch(capture({ heard: passage, line })); assert.equal(first.entry.example, line);
+  f.state.translation = request => { assert.equal(request.heard, passage); assert.equal(request.line, line); return passageTranslation({ example: line }); };
+  f.core.sweep(); assert.equal(f.entries.find(e => e.id === first.entry.id).example, line);
+  const again = f.core.dispatch(mutation('retranslate', first.entry.id, { heard: passage }));
+  assert.equal(again.entry.word, passage); assert.equal(again.entry.example, line);
+});
+test('isolated words keep dictionary behavior and short phonetic phrases can expand naturally', () => {
+  const f = fixture();
+  f.state.translation = () => translated({ word: 'devoir', translation: 'must / have to', example: passage });
+  const word = f.core.dispatch(capture({ heard: 'dû', line: passage }));
+  assert.equal(word.entry.word, 'devoir'); assert.equal(word.entry.example, passage); assert.equal(word.entry.status, 'ok');
+  f.state.translation = () => translated({ word: 'Qu’est-ce que tu fais là ?', translation: 'What are you doing there?', example: '' });
+  const phrase = f.core.dispatch(capture({ heard: 'kesk tu fé là' }));
+  assert.equal(phrase.entry.word, 'Qu’est-ce que tu fais là ?'); assert.equal(phrase.entry.status, 'ok');
+  f.state.translation = () => translated({ word: 'tu devrais', translation: 'you should', example: 'Tu devrais venir avec nous.' });
+  assert.equal(f.core.dispatch(capture({ heard: 'tu devrais' })).entry.word, 'tu devrais');
+});
+test('full alternatives survive the old word-length cutoff while extracted headwords are rejected', () => {
+  const f = fixture(), wholeAlternative = passage + ' ' + 'Nous repartirons après le repas. '.repeat(10);
+  f.state.translation = () => passageTranslation({ confidence: 'medium', alternatives: [
+    { word: wholeAlternative, translation: passageEnglish.repeat(10) }, { word: 'devoir', translation: 'must' }
+  ] });
+  const result = f.core.dispatch(capture({ heard: passage }));
+  assert.equal(result.alternatives.length, 1); assert.equal(result.alternatives[0].word, wholeAlternative);
+  f.state.translation = request => translated({ word: request.heard, translation: 'Complete alternative meaning.', example: '' });
+  assert.equal(f.core.dispatch(mutation('retranslate', result.entry.id, { heard: wholeAlternative })).entry.word, wholeAlternative);
+});
+test('capture accepts exact2000 input/context and80 show limits, while output fields accept their full limits', () => {
+  const f = fixture(), heard = 'x'.repeat(2000), line = 'y'.repeat(2000), show = 's'.repeat(80);
+  f.state.translation = request => { assert.equal(request.heard, heard); assert.equal(request.line, line); return translated({ word: heard, translation: 't'.repeat(4000), literal: 'l'.repeat(4000), example: line }); };
+  const result = f.core.dispatch(capture({ heard, line, show }));
+  assert.equal(result.ok, true); assert.equal(result.entry.word.length, 2000); assert.equal(result.entry.translation.length, 4000);
+  assert.equal(result.entry.literal.length, 4000); assert.equal(result.entry.example.length, 2000); assert.equal(result.entry.show.length, 80);
+  assert.equal(f.core.dispatch({ action: 'ping' }).version, '1.1.0');
+});
+test('manual edits accept exact new limits and reject every over-limit field without writes', () => {
+  const f = fixture(), id = f.entries[0].id;
+  const fields = { word: 'w'.repeat(2000), translation: 't'.repeat(4000), literal: 'l'.repeat(4000), example: 'e'.repeat(2000), category: 'c'.repeat(200), show: 's'.repeat(80), register: 'neutral' };
+  const result = f.core.dispatch(mutation('update', id, { fields }));
+  for (const [field, value] of Object.entries(fields)) assert.equal(result.entry[field], value);
+  const before = f.writes.length;
+  for (const [field, length] of Object.entries({ word: 2001, translation: 4001, literal: 4001, example: 2001, category: 201, show: 81 })) {
+    assert.throws(() => f.core.dispatch(mutation('update', id, { fields: { [field]: 'x'.repeat(length) } })), error => error.code === 'bad_request');
+  }
+  assert.throws(() => f.core.dispatch(mutation('retranslate', id, { heard: 'x'.repeat(2001) })), error => error.code === 'bad_request');
+  assert.equal(f.writes.length, before);
+});
+test('oversized model fields save pending instead of truncating, and alternatives use2000/4000 limits', () => {
+  for (const [field, length] of Object.entries({ word: 2001, translation: 4001, literal: 4001, example: 2001, category: 201 })) {
+    const f = fixture(); f.state.translation = () => translated({ [field]: 'x'.repeat(length) });
+    const result = f.core.dispatch(capture()); assert.equal(result.entry.status, 'pending'); assert.equal(result.entry.heard, 'machin');
+  }
+  const f = fixture(); f.state.translation = () => translated({ confidence: 'low', alternatives: [
+    { word: 'a'.repeat(2000), translation: 'b'.repeat(4000) },
+    { word: 'a'.repeat(2001), translation: 'b' },
+    { word: 'a', translation: 'b'.repeat(4001) }
+  ] });
+  const result = f.core.dispatch(capture()); assert.equal(result.alternatives.length, 1);
+  assert.equal(result.alternatives[0].word.length, 2000); assert.equal(result.alternatives[0].translation.length, 4000);
+});
+
+test('retranslate drops copied context differing only by terminal punctuation while preserving inner punctuation', () => {
+  const heard = passage.slice(0, -1);
+  const wrong = base({ word: 'devoir', translation: 'must', heard, example: passage });
+  const f = fixture([wrong]);
+  f.state.translation = request => { assert.equal(request.heard, heard); assert.equal(request.line, ''); return passageTranslation({ example: heard }); };
+  const response = f.core.dispatch(mutation('retranslate', wrong.id, { heard }));
+  assert.equal(response.entry.word, passage); assert.equal(response.entry.example, '');
+  const innerDifference = passage.replace('. Maintenant', ', maintenant');
+  f.entries[0].example = innerDifference;
+  f.state.translation = request => { assert.equal(request.line, innerDifference); return passageTranslation({ example: innerDifference }); };
+  const distinct = f.core.dispatch(mutation('retranslate', wrong.id, { heard }));
+  assert.equal(distinct.entry.example, innerDifference);
 });

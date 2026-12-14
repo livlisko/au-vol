@@ -1,13 +1,14 @@
 /* Au vol domain logic. No Google services: exercised with the in-memory adapter. */
 var AuVolCore = (function () {
   'use strict';
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var COLUMNS = {
     word: 'Word', translation: 'Translation', example: 'Example', category: 'Category',
     literal: 'Literal', register: 'Register', show: 'Show', added: 'Added', lookups: 'Lookups',
     study: 'Study', lastStudied: 'Last studied', heard: 'Heard as', status: 'Status', id: 'ID', updated: 'Updated'
   };
   var FIELDS = Object.keys(COLUMNS);
+  var LIMITS = { heard: 2000, word: 2000, line: 2000, example: 2000, translation: 4000, literal: 4000, category: 200, show: 80, register: 20 };
   var EDITABLE = ['word', 'translation', 'literal', 'example', 'category', 'register', 'show'];
   var REGISTERS = ['neutral', 'familier', 'argot', 'soutenu', 'vulgaire'];
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -39,14 +40,29 @@ var AuVolCore = (function () {
     return result;
   }
   function categories(rows) { return Array.from(new Set(rows.map(function (r) { return String(r.category || '').trim(); }).filter(Boolean))); }
-  function validTranslation(value, allowed) {
+  function lexicalCount(value) {
+    return (String(value || '').match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) || []).length;
+  }
+  function collapsedTarget(heard, corrected) {
+    // A deliberately narrow loss-of-input guard, not a sentence classifier. A substantial phrase
+    // must not become one dictionary headword (possibly with its article or reflexive pronoun).
+    return String(heard || '').trim().length >= 24 && lexicalCount(heard) >= 5 && lexicalCount(corrected) <= 2;
+  }
+  function comparisonText(value) { return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[’‘]/g, "'").trim().replace(/\s+/g, ' ').replace(/[.!?…]+$/, '').trim(); }
+  function validTranslation(value, allowed, request) {
     if (!value || typeof value !== 'object') throw fault('translation_failed', 'The translation was incomplete.');
     ['word', 'translation', 'literal', 'example', 'category', 'register'].forEach(function (k) {
-      if (typeof value[k] !== 'string' || value[k].length > 1500) throw fault('translation_failed', 'The translation was incomplete.');
+      if (typeof value[k] !== 'string' || value[k].length > LIMITS[k]) throw fault('translation_failed', 'The translation was incomplete.');
     });
     if (!value.word.trim() || !value.translation.trim() || allowed.indexOf(value.category) < 0 || REGISTERS.indexOf(value.register) < 0 || ['high', 'medium', 'low'].indexOf(value.confidence) < 0 || !Array.isArray(value.alternatives)) throw fault('translation_failed', 'The translation was incomplete.');
-    value.alternatives = value.alternatives.slice(0, 3).filter(function (alt) { return alt && typeof alt.word === 'string' && alt.word.length <= 200 && typeof alt.translation === 'string' && alt.translation.length <= 300; });
+    if (request && collapsedTarget(request.heard, value.word)) throw fault('translation_failed', 'The translation did not preserve the whole input.');
+    value.alternatives = value.alternatives.slice(0, 3).filter(function (alt) {
+      return alt && typeof alt.word === 'string' && !!alt.word.trim() && alt.word.length <= LIMITS.word && typeof alt.translation === 'string' && !!alt.translation.trim() && alt.translation.length <= LIMITS.translation && !(request && collapsedTarget(request.heard, alt.word));
+    });
     if (value.confidence === 'high') value.alternatives = [];
+    // The prompt leaves sentence examples empty. Also remove an accidental copy of the target
+    // without guessing which grammatical forms are sentences or changing a supplied context line.
+    if (request && !String(request.line || '').trim() && comparisonText(value.example) === comparisonText(value.word)) value.example = '';
     return value;
   }
   function create(env) {
@@ -108,11 +124,14 @@ var AuVolCore = (function () {
       return response;
     }
     function translated(request, allowed) {
-      try { return { value: validTranslation(env.translate(request, allowed), allowed) }; }
+      var target = Object.assign({}, request);
+      // Older entries may have the whole heard passage copied into Example. It is not separate context.
+      if (comparisonText(target.line) === comparisonText(target.heard)) target.line = '';
+      try { return { value: validTranslation(env.translate(target, allowed), allowed, target) }; }
       catch (e) { if (e.code === 'busy') throw e; return { error: true }; }
     }
     function capture(request) {
-      id(request.id); text(request.heard, 'What you heard', 200, true); text(request.line, 'The line', 400); text(request.show, 'Show', 80);
+      id(request.id); text(request.heard, 'What you heard', LIMITS.heard, true); text(request.line, 'The line', LIMITS.line); text(request.show, 'Show', LIMITS.show);
       if (request.allowDuplicate != null && typeof request.allowDuplicate !== 'boolean') throw fault('bad_request', 'allowDuplicate must be true or false.');
       var key = 'capture:' + request.id;
       var initial = locked(function () {
@@ -142,7 +161,7 @@ var AuVolCore = (function () {
       });
     }
     function retranslate(request) {
-      id(request.id); id(request.opId, 'Operation ID'); text(request.heard, 'What you heard', 200, true);
+      id(request.id); id(request.opId, 'Operation ID'); text(request.heard, 'What you heard', LIMITS.heard, true);
       var key = 'retranslate:' + request.opId;
       var initial = locked(function () {
         var all = rows(), previous = prior(key, all), resolved = resolve(all, request.id), entry = lookup(all, resolved.id);
@@ -173,7 +192,7 @@ var AuVolCore = (function () {
         if (!request.fields || typeof request.fields !== 'object' || Array.isArray(request.fields) || !Object.keys(request.fields).length) throw fault('bad_request', 'Choose fields to update.');
         Object.keys(request.fields).forEach(function (k) {
           if (EDITABLE.indexOf(k) < 0) throw fault('bad_request', 'That field cannot be edited.');
-          var max = k === 'show' ? 80 : k === 'word' || k === 'category' ? 200 : 1500;
+          var max = LIMITS[k];
           patch[k] = text(request.fields[k], k, max, k === 'word');
           if (k === 'category') patch[k] = patch[k].trim();
           if (k === 'register' && patch[k] && REGISTERS.indexOf(patch[k]) < 0) throw fault('bad_request', 'Choose a valid register.');
@@ -254,5 +273,5 @@ var AuVolCore = (function () {
     }
     return { dispatch: dispatch, sweep: sweep };
   }
-  return { create: create, validateTranslation: validTranslation, normalizeWord: normalizeWord, escapeFormula: escapeFormula, fields: FIELDS, columns: COLUMNS, version: VERSION, fault: fault, registers: REGISTERS };
+  return { create: create, limits: LIMITS, validateTranslation: validTranslation, normalizeWord: normalizeWord, escapeFormula: escapeFormula, fields: FIELDS, columns: COLUMNS, version: VERSION, fault: fault, registers: REGISTERS };
 }());

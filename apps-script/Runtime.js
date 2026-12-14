@@ -124,7 +124,7 @@ function auVolAuthorize_(token) {
 function doPost(event) {
   var started = Date.now(), request = null, response, action = 'unknown', requestId = '';
   try {
-    if (!event || !event.postData || !event.postData.contents || event.postData.contents.length > 20000) throw AuVolCore.fault('bad_request', 'Send a JSON request under 20 KB.');
+    if (!event || !event.postData || !event.postData.contents || event.postData.contents.length > 100000) throw AuVolCore.fault('bad_request', 'Send a valid JSON request within supported input limits.');
     try { request = JSON.parse(event.postData.contents); } catch (_) { throw AuVolCore.fault('bad_request', 'The request is not valid JSON.'); }
     if (!request || typeof request !== 'object' || Array.isArray(request)) throw AuVolCore.fault('bad_request', 'Send a JSON object.');
     if (['ping', 'list', 'capture', 'retranslate', 'update', 'study', 'delete'].indexOf(request.action) >= 0) action = request.action;

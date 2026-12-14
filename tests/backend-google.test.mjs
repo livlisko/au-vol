@@ -277,3 +277,29 @@ test('capture still reads fresh headers after translation and finds appended row
   assert.equal(f.sheet.formats.get('2:15'), 'yyyy-mm-dd hh:mm');
   assert.equal(f.book.formatBatches.filter(batch => batch.sheet === f.sheet.id).length, 1);
 });
+
+test('passage requests preserve target/context boundaries with matching strict-schema limits and output budget', () => {
+  const f = fixture(); f.props.set('OPENAI_API_KEY', 'synthetic-test-key');
+  const heard = "J'aurais dû fermer la fenêtre. Maintenant, le tapis est mouillé.";
+  const line = 'La pluie a commencé pendant notre absence.';
+  f.context.auVolTranslate_({ heard, line, show: '' }, ['Everyday life']);
+  const payload = JSON.parse(f.requests[0].options.payload), input = JSON.parse(payload.input), schema = payload.text.format.schema;
+  assert.equal(input.heard, heard); assert.equal(input.line, line); assert.ok(payload.max_output_tokens >= 4096);
+  assert.equal(schema.properties.word.maxLength, 2000); assert.equal(schema.properties.translation.maxLength, 4000);
+  assert.equal(schema.properties.literal.maxLength, 4000); assert.equal(schema.properties.example.maxLength, 2000);
+  assert.equal(schema.properties.category.maxLength, 200);
+  assert.equal(schema.properties.alternatives.items.properties.word.maxLength, 2000);
+  assert.equal(schema.properties.alternatives.items.properties.translation.maxLength, 4000);
+  assert.equal(payload.text.format.strict, true); assert.equal(schema.additionalProperties, false);
+});
+test('escaped maximum-length edits fit the endpoint envelope and remain recoverable through the journal', () => {
+  const f = fixture(), token = 'maximum-payload-test-token-with-32-characters'; f.props.set('APP_TOKEN', token);
+  const fields = { word: 'w' + '\\'.repeat(1999), translation: '"'.repeat(4000), literal: '\\'.repeat(4000), example: '"\n'.repeat(1000), category: 'c'.repeat(200), show: 's'.repeat(80), register: 'neutral' };
+  const body = JSON.stringify({ action: 'update', id: f.sheet.data[1][13], opId: randomUUID(), token, fields });
+  assert.ok(body.length > 20000);
+  const response = JSON.parse(f.context.doPost({ postData: { contents: body } }).text);
+  assert.equal(response.ok, true); assert.equal(response.entry.word, fields.word); assert.equal(response.entry.translation, fields.translation);
+  assert.equal(response.entry.example, fields.example); assert.equal(f.props.has('J:head'), false);
+  const excessive = JSON.parse(f.context.doPost({ postData: { contents: 'x'.repeat(100001) } }).text);
+  assert.equal(excessive.error.code, 'bad_request');
+});

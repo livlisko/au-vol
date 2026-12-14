@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizedKey, searchEntries, formulaEscape, retryDelay, mergeEntries, filterEntries, decodeRows, orderedOperations } from '../js/core-v1.js';
+import { normalizedKey, searchEntries, formulaEscape, retryDelay, mergeEntries, filterEntries, decodeRows, orderedOperations, shouldSubmitCapture, hasDistinctExample } from '../js/core-v2.js';
 
 test('word keys normalize typography and one article while keeping accents significant', () => {
   assert.equal(normalizedKey('  «  LA   pêche  » '), 'pêche');
@@ -66,4 +66,20 @@ test('newest sorting keeps every dated row before blanks, including dates before
     { id: 'epoch', word: 'c', added: '1970-01-01T00:00:00Z' },
   ];
   assert.deepEqual(filterEntries(rows).map(row => row.id), ['epoch', 'old', 'blank', 'invalid']);
+});
+
+test('capture keyboard keeps multiline editing and composition separate from submit', () => {
+  assert.equal(shouldSubmitCapture({ key: 'Enter' }), true);
+  for (const event of [
+    { key: 'Enter', shiftKey: true }, { key: 'Enter', isComposing: true },
+    { key: 'Enter', keyCode: 229 }, { key: 'Enter', repeat: true }, { key: 'a' },
+  ]) assert.equal(shouldSubmitCapture(event), false);
+  assert.equal(shouldSubmitCapture({ key: 'Enter' }, true), false);
+});
+
+test('sentence examples repeated in older rows are suppressed without hiding distinct context', () => {
+  assert.equal(hasDistinctExample({ word: 'On se retrouve après le dîner.', example: '  On se retrouve\naprès le dîner. ' }), false);
+  assert.equal(hasDistinctExample({ word: 'Ça ira.', example: 'C\u0327a ira.' }), false);
+  assert.equal(hasDistinctExample({ word: 'On se retrouve après le dîner.', example: 'On se retrouve après le dîner, devant la gare.' }), true);
+  assert.equal(hasDistinctExample({ word: 'la gare', example: '' }), false);
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MemoryStore } from '../js/store-v1.js';
-import { SyncEngine } from '../js/sync-v1.js';
+import { MemoryStore } from '../js/store-v2.js';
+import { SyncEngine } from '../js/sync-v2.js';
 
 const response = body => ({ ok: true, json: async () => body });
 const entry = (id, fields = {}) => ({ id, word: 'la pêche', translation: 'fishing', status: 'ok', study: 'New', lookups: 1, ...fields });
@@ -141,10 +141,10 @@ test('deleted prior capture acknowledgement cannot resurrect a removed word', as
 });
 
 test('repair retains bad-request operation ID and continues ordered sync', async () => {
-  const f = await fixture(body => body.heard.length > 200
+  const f = await fixture(body => body.heard.length > 2000
     ? { ok: false, error: { code: 'bad_request', message: 'Too long' } }
     : { ok: true, entry: entry(body.id) });
-  const op = await f.engine.enqueue('capture', { heard: 'x'.repeat(201) });
+  const op = await f.engine.enqueue('capture', { heard: 'x'.repeat(2001) });
   await f.engine.flush();
   await f.engine.repairOperation(op.opId, { heard: 'peche' });
   await f.engine.flush();
@@ -213,7 +213,7 @@ test('a stale list cannot undo captures, edits or deletions acknowledged while i
 
 test('repair updates a provisional capture immediately and replays its later edits', async () => {
   const f = await fixture(() => ({ ok: false, error: { code: 'bad_request', message: 'Too long' } }));
-  const capture = await f.engine.enqueue('capture', { heard: 'x'.repeat(201), line: 'old line', show: 'Old show' });
+  const capture = await f.engine.enqueue('capture', { heard: 'x'.repeat(2001), line: 'old line', show: 'Old show' });
   await f.engine.enqueue('update', { id: capture.payload.id, fields: { translation: 'my meaning', show: 'Later show' } });
   await f.engine.flush();
   await f.engine.repairOperation(capture.opId, { heard: 'pêche', line: 'Une belle pêche.', show: 'Corrected show' });
@@ -353,4 +353,66 @@ test('retranslation recovery uses the requested alternative then applies later e
   await f.engine.flush();
   assert.equal(f.engine.state.entries[0].word, 'une tâche');
   assert.equal(f.engine.state.entries[0].translation, 'a task');
+});
+
+const passage = 'Quand les lumières du théâtre se sont éteintes, nous avons attendu quelques instants.\nPuis quelqu’un a ouvert la porte du fond et nous a fait signe de sortir tranquillement. '.repeat(5).trim();
+
+test('a multiline passage remains exact through offline storage, retry and acknowledgement', async () => {
+  let attempt = 0;
+  const meaning = 'When the theatre lights went out, we waited a few moments.\nThen someone opened the back door and signalled for us to leave calmly. '.repeat(5).trim();
+  const f = await fixture(body => {
+    if (++attempt === 1) throw new Error('Offline');
+    return { ok: true, entry: entry(body.id, { word: body.heard, heard: body.heard, translation: meaning, example: '', show: body.show }) };
+  });
+  assert.ok(passage.length > 200 && passage.length < 2000);
+  const op = await f.engine.enqueue('capture', { heard: passage, line: 'Le personnage raconte la soirée.', show: 'La dernière représentation' });
+  const persisted = await f.store.read();
+  assert.equal(persisted.entries[0].heard, passage);
+  assert.equal(persisted.outbox[0].payload.heard, passage);
+  await f.engine.flush();
+  f.advance(2000);
+  await f.engine.flush();
+  assert.deepEqual(f.requests.map(request => request.heard), [passage, passage]);
+  assert.equal(f.requests[0].opId, op.opId);
+  assert.equal(f.requests[1].opId, op.opId);
+  assert.equal(f.engine.state.entries[0].word, passage);
+  assert.equal(f.engine.state.entries[0].translation, meaning);
+  assert.equal(f.engine.state.outbox.length, 0);
+});
+
+test('a rejected oversize capture can be repaired with a whole passage and context', async () => {
+  const f = await fixture(body => body.heard.length > 2000
+    ? { ok: false, error: { code: 'bad_request', message: 'Keep the text within 2000 characters.' } }
+    : { ok: true, entry: entry(body.id, { word: body.heard, heard: body.heard, example: body.line }) });
+  const op = await f.engine.enqueue('capture', { heard: 'x'.repeat(2001) });
+  await f.engine.flush();
+  await f.engine.repairOperation(op.opId, { heard: passage, line: passage });
+  const persisted = await f.store.read();
+  assert.equal(persisted.entries[0].word, passage);
+  assert.equal(persisted.outbox[0].payload.line, passage);
+  await f.engine.flush();
+  assert.equal(f.requests.at(-1).opId, op.opId);
+  assert.equal(f.requests.at(-1).heard, passage);
+  assert.equal(f.requests.at(-1).line, passage);
+  assert.equal(f.engine.state.outbox.length, 0);
+});
+
+test('deleted passage recovery preserves long French, context and translation without truncation', async () => {
+  const meaning = 'The complete meaning of this scene remains available for later study. '.repeat(40).trim();
+  const context = 'Une conversation dans le hall du théâtre. '.repeat(30).trim();
+  const f = await fixture(body => {
+    if (body.id === 'old-passage') return { ok: false, error: { code: 'bad_request', message: 'This word no longer exists.' } };
+    return { ok: true, entry: entry(body.id, body.action === 'update' ? body.fields : { word: body.heard, heard: body.heard, example: body.line }) };
+  }, { entries: [entry('old-passage', { word: passage, translation: meaning, example: context, show: 'La dernière représentation' })] });
+  const op = await f.engine.enqueue('update', { id: 'old-passage', fields: { translation: meaning + '\nA final clarification.' } });
+  await f.engine.flush();
+  const saved = await f.engine.saveAsNew(op.opId);
+  assert.notEqual(saved.id, 'old-passage');
+  assert.equal(saved.operation.payload.heard, passage);
+  assert.equal(saved.operation.payload.line, context);
+  assert.equal(f.engine.state.outbox[1].payload.fields.translation, meaning + '\nA final clarification.');
+  await f.engine.flush();
+  assert.equal(f.engine.state.entries[0].word, passage);
+  assert.equal(f.engine.state.entries[0].example, context);
+  assert.equal(f.engine.state.entries[0].translation, meaning + '\nA final clarification.');
 });
